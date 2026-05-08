@@ -1,0 +1,25 @@
+{
+  "precision": 0.9756,
+  "recall": 1.0,
+  "f1_score": 0.9877,
+  "auc_roc": 1.0,
+  "confusion_matrix": {
+    "tn": 9795,
+    "fp": 5,
+    "fn": 0,
+    "tp": 200
+  },
+  "feature_importance": {
+    "vpa_age_days_log": 0.9370605945587158,
+    "amount_log": 0.019373321905732155,
+    "txn_velocity": 0.017007166519761086,
+    "is_new_vpa": 0.011323057115077972,
+    "location_mismatch": 0.005649533588439226,
+    "amount_to_avg_ratio": 0.005204484332352877,
+    "device_change": 0.002633234253153205,
+    "hour_cos": 0.001641121576540172,
+    "hour_sin": 0.00010746719635790214
+  },
+  "training_samples": 78400,
+  "test_samples": 10000
+}
