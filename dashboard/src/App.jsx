@@ -10,7 +10,7 @@ const API = 'http://localhost:8000';
 const FIRST = ['rahul', 'priya', 'amit', 'sneha', 'vikram', 'anita', 'karan', 'pooja', 'arjun', 'meera', 'ravi', 'neha', 'suresh', 'divya', 'mohit', 'kavita', 'deepak', 'swati', 'nikhil', 'jaya'];
 const LAST = ['kumar', 'sharma', 'patel', 'singh', 'gupta', 'verma', 'joshi', 'reddy', 'nair', 'mehta', 'das', 'rao', 'mishra', 'iyer', 'shah', 'pandey', 'jain', 'agarwal', 'bhat', 'chauhan'];
 const DOMAINS = ['ybl', 'paytm', 'oksbi', 'axl', 'ibl', 'apl', 'fbl'];
-const BLACKLIST = ['fraud.user@ybl', 'scam.king@paytm', 'fake.merchant@oksbi', 'block.this@axl', 'stolen.id@ibl'];
+const BLACKLIST = ['crypto.trader@ybl', 'casino.chips@icici', 'urgent.medical.fund@paytm', 'unverified.store@oksbi', 'telegram.bets@axl'];
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
@@ -87,6 +87,475 @@ function generateRandom() {
 }
 
 const GENERATORS = { normal: generateNormal, suspicious: generateSuspicious, fraud: generateFraud };
+
+/* ═══════════════════════════════════════════════════════
+   MANUAL TEST MODAL
+   ═══════════════════════════════════════════════════════ */
+function ManualTestModal({ onClose, onResult }) {
+  const [form, setForm] = useState({
+    vpa: '', amount: '', hour_of_day: 12,
+    is_new_vpa: 0, device_change: 0, location_mismatch: 0,
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const handleSubmit = async () => {
+    setSubmitting(true);
+    try {
+      const payload = {
+        vpa: form.vpa || randomVPA(),
+        amount: parseFloat(form.amount) || 1000,
+        hour_of_day: form.hour_of_day,
+        is_new_vpa: form.is_new_vpa,
+        device_change: form.device_change,
+        location_mismatch: form.location_mismatch,
+        day_of_week: new Date().getDay(),
+        vpa_age_days: 365,
+        receiver_txn_count: 50,
+      };
+      const res = await fetch(`${API}/transaction`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      setResult(data);
+      onResult({ ...payload, ...data, timestamp: Date.now() / 1000 });
+    } catch (e) { console.error(e); }
+    setSubmitting(false);
+  };
+
+  const scoreColor = !result ? '#94a3b8'
+    : result.risk_score < 0.45 ? '#10b981'
+    : result.risk_score < 0.75 ? '#f59e0b' : '#ef4444';
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="modal__header">
+          <div className="modal__title">🧪 Single Manual Test</div>
+          <button className="modal__close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal__body">
+          <div className="form-grid">
+            <div className="form-group">
+              <label className="form-label">Sender VPA</label>
+              <input className="form-input" placeholder="e.g. rahul.kumar@ybl"
+                value={form.vpa} onChange={e => set('vpa', e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Amount (₹)</label>
+              <input className="form-input" type="number" placeholder="1000"
+                value={form.amount} onChange={e => set('amount', e.target.value)} />
+            </div>
+            <div className="form-group form-group--full">
+              <label className="form-label">Hour of Day ({form.hour_of_day}:00)</label>
+              <div className="form-slider-wrap">
+                <span className="form-slider-val">0</span>
+                <input type="range" className="form-slider" min="0" max="23"
+                  value={form.hour_of_day} onChange={e => set('hour_of_day', +e.target.value)} />
+                <span className="form-slider-val">{form.hour_of_day}</span>
+              </div>
+            </div>
+            <div className="form-group form-group--full">
+              <label className="form-label">Risk Signals</label>
+              <div className="toggles-row">
+                {[['is_new_vpa', 'New VPA'], ['device_change', 'Device Change'], ['location_mismatch', 'Location Mismatch']].map(([k, label]) => (
+                  <div key={k}
+                    className={`toggle-chip ${form[k] ? 'toggle-chip--active' : ''}`}
+                    onClick={() => set(k, form[k] ? 0 : 1)}>
+                    <div className="toggle-dot" />
+                    {label}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {result && (
+            <div className="manual-result">
+              <div className="manual-result__header">
+                <div className="manual-result__score" style={{ color: scoreColor }}>
+                  {result.risk_score.toFixed(4)}
+                </div>
+                <span className={`decision-badge decision-badge--${result.decision.toLowerCase()}`}>
+                  {result.decision === 'BLOCK' ? '🛑' : result.decision === 'ALERT' ? '⚠️' : '✅'} {result.decision}
+                </span>
+              </div>
+              <div className="manual-result__details">
+                <div className="manual-result__detail">
+                  <div className="manual-result__detail-val">{result.amount_zscore ?? 'N/A'}</div>
+                  <div className="manual-result__detail-label">Z-Score</div>
+                </div>
+                <div className="manual-result__detail">
+                  <div className="manual-result__detail-val">{result.latency?.total_sync_ms?.toFixed(1)}ms</div>
+                  <div className="manual-result__detail-label">Latency</div>
+                </div>
+                <div className="manual-result__detail">
+                  <div className="manual-result__detail-val">{result.short_circuit ? '⚡ Yes' : 'No'}</div>
+                  <div className="manual-result__detail-label">Short Circuit</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="modal__footer">
+          <button className="btn-cancel" onClick={onClose}>Close</button>
+          <button className="btn-submit" onClick={handleSubmit} disabled={submitting}>
+            {submitting ? '⏳ Scoring...' : '🚀 Score Transaction'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════
+   BULK AUDIT MODAL
+   ═══════════════════════════════════════════════════════ */
+function BulkAuditModal({ onClose }) {
+  const [file, setFile] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [results, setResults] = useState(null);
+  const [error, setError] = useState('');
+  const fileRef = useRef(null);
+
+  const handleFile = (f) => {
+    if (!f) return;
+    const ext = f.name.split('.').pop().toLowerCase();
+    if (!['json', 'csv'].includes(ext)) {
+      setError('Only .json and .csv files are supported');
+      return;
+    }
+    setFile(f);
+    setError('');
+    setResults(null);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setDragActive(false);
+    handleFile(e.dataTransfer.files[0]);
+  };
+
+  const handleUpload = async () => {
+    if (!file) return;
+    setProcessing(true);
+    setProgress(10);
+    setError('');
+
+    try {
+      const ext = file.name.split('.').pop().toLowerCase();
+      setProgress(30);
+
+      if (ext === 'csv') {
+        const formData = new FormData();
+        formData.append('file', file);
+        setProgress(50);
+        const res = await fetch(`${API}/batch-audit/csv`, { method: 'POST', body: formData });
+        setProgress(90);
+        const data = await res.json();
+        if (data.error) { setError(data.error); } else { setResults(data); }
+      } else {
+        const text = await file.text();
+        const txns = JSON.parse(text);
+        setProgress(50);
+        const res = await fetch(`${API}/batch-audit`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(txns),
+        });
+        setProgress(90);
+        const data = await res.json();
+        if (data.error) { setError(data.error); } else { setResults(data); }
+      }
+      setProgress(100);
+    } catch (e) {
+      setError(`Upload failed: ${e.message}`);
+    }
+    setProcessing(false);
+  };
+
+  const flagged = results?.flagged || [];
+  const summary = results?.summary;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className={`modal ${results ? 'modal--wide' : ''}`} onClick={e => e.stopPropagation()}>
+        <div className="modal__header">
+          <div className="modal__title">📁 Bulk File Audit</div>
+          <button className="modal__close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal__body">
+          {!results ? (
+            <>
+              <div
+                className={`dropzone ${dragActive ? 'dropzone--active' : ''}`}
+                onDragOver={e => { e.preventDefault(); setDragActive(true); }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={handleDrop}
+                onClick={() => fileRef.current?.click()}
+              >
+                <div className="dropzone__icon">📂</div>
+                <div className="dropzone__title">Drop your file here or click to browse</div>
+                <div className="dropzone__hint">Accepts .json (array of transactions) or .csv files</div>
+                {file && (
+                  <div className="dropzone__file">📄 {file.name} ({(file.size / 1024).toFixed(1)} KB)</div>
+                )}
+                <input ref={fileRef} type="file" accept=".json,.csv" hidden
+                  onChange={e => handleFile(e.target.files[0])} />
+              </div>
+
+              {processing && (
+                <div className="progress-wrap">
+                  <div className="progress-label">
+                    <span>Processing...</span>
+                    <span>{progress}%</span>
+                  </div>
+                  <div className="progress-bar">
+                    <div className="progress-fill" style={{ width: `${progress}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {error && <p style={{ color: 'var(--accent-red)', marginTop: 12, fontSize: 13 }}>❌ {error}</p>}
+            </>
+          ) : (
+            <>
+              <div className="audit-throughput">
+                ⚡ {summary.throughput} — ML inference: {summary.ml_inference_ms}ms
+              </div>
+
+              <div className="audit-summary">
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--text-primary)' }}>{summary.total}</div>
+                  <div className="audit-stat__label">Total</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-green)' }}>{summary.allowed}</div>
+                  <div className="audit-stat__label">Allowed</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-yellow)' }}>{summary.alerted}</div>
+                  <div className="audit-stat__label">Alerted</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-red)' }}>{summary.blocked}</div>
+                  <div className="audit-stat__label">Blocked</div>
+                </div>
+              </div>
+
+              {flagged.length > 0 ? (
+                <>
+                  <div className="form-label" style={{ marginBottom: 8 }}>
+                    Flagged Transactions ({flagged.length})
+                  </div>
+                  <div className="audit-table-wrap">
+                    <table className="audit-table">
+                      <thead>
+                        <tr>
+                          <th>#</th><th>VPA</th><th>Amount</th><th>Z-Score</th><th>Risk</th><th>Decision</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {flagged.map((r, i) => (
+                          <tr key={i}>
+                            <td>{r.index + 1}</td>
+                            <td style={{ fontFamily: 'var(--font-sans)', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.vpa}</td>
+                            <td>₹{r.amount.toLocaleString()}</td>
+                            <td>{r.amount_zscore}</td>
+                            <td>{r.risk_score.toFixed(4)}</td>
+                            <td><span className={`decision-badge decision-badge--${r.decision.toLowerCase()}`}>{r.decision}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <p className="explanation-placeholder" style={{ textAlign: 'center', padding: 20 }}>
+                  ✅ All transactions passed — no flags raised.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        <div className="modal__footer">
+          {results ? (
+            <>
+              <button className="btn-cancel" onClick={() => { setResults(null); setFile(null); setProgress(0); }}>
+                ↩ New Audit
+              </button>
+              <button className="btn-cancel" onClick={onClose}>Close</button>
+            </>
+          ) : (
+            <>
+              <button className="btn-cancel" onClick={onClose}>Cancel</button>
+              <button className="btn-submit" onClick={handleUpload} disabled={!file || processing}>
+                {processing ? '⏳ Processing...' : '🚀 Run Audit'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════
+   SVG SPENDING CHART
+   ═══════════════════════════════════════════════════════ */
+function SpendingChart({ amounts, avgAmount, stdAmount }) {
+  if (!amounts || amounts.length < 2) {
+    return <p className="explanation-placeholder" style={{ textAlign: 'center', padding: 20 }}>Not enough data for chart (need ≥2 transactions).</p>;
+  }
+
+  const W = 500, H = 160, PAD = 30;
+  const n = amounts.length;
+  const maxVal = Math.max(...amounts, 1);
+  const xStep = (W - PAD * 2) / Math.max(n - 1, 1);
+  const yScale = (v) => H - PAD - ((v / maxVal) * (H - PAD * 2));
+
+  const points = amounts.map((v, i) => `${PAD + i * xStep},${yScale(v)}`).join(' ');
+  const avgY = yScale(avgAmount);
+  const upperY = yScale(Math.min(avgAmount + 2 * stdAmount, maxVal));
+  const lowerY = yScale(Math.max(avgAmount - 2 * stdAmount, 0));
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="spending-chart">
+      {/* ±2σ band */}
+      <rect x={PAD} y={upperY} width={W - PAD * 2} height={Math.max(lowerY - upperY, 1)}
+        fill="rgba(99,102,241,0.08)" rx="4" />
+      {/* Mean line */}
+      <line x1={PAD} y1={avgY} x2={W - PAD} y2={avgY}
+        stroke="#6366f1" strokeWidth="1.5" strokeDasharray="6 4" opacity="0.6" />
+      {/* Spending polyline */}
+      <polyline points={points} fill="none" stroke="#22d3ee" strokeWidth="2" strokeLinejoin="round" />
+      {/* Data dots */}
+      {amounts.map((v, i) => (
+        <circle key={i} cx={PAD + i * xStep} cy={yScale(v)} r="3"
+          fill={v > avgAmount + 2 * stdAmount ? '#ef4444' : '#22d3ee'}
+          opacity="0.9" />
+      ))}
+      {/* Labels */}
+      <text x={W - PAD + 4} y={avgY + 4} fill="#6366f1" fontSize="9" fontFamily="var(--font-mono)">μ</text>
+      <text x={PAD} y={H - 6} fill="#64748b" fontSize="9" fontFamily="var(--font-mono)">1</text>
+      <text x={PAD + (n - 1) * xStep} y={H - 6} fill="#64748b" fontSize="9" fontFamily="var(--font-mono)">{n}</text>
+    </svg>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════
+   INVESTIGATOR MODAL
+   ═══════════════════════════════════════════════════════ */
+function InvestigatorModal({ vpa, onClose }) {
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    fetch(`${API}/user/${encodeURIComponent(vpa)}/profile`)
+      .then(r => r.json())
+      .then(data => { setProfile(data); setLoading(false); })
+      .catch(() => setLoading(false));
+  }, [vpa]);
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal modal--wide" onClick={e => e.stopPropagation()}>
+        <div className="modal__header">
+          <div className="modal__title">🔍 Fraud Investigator — {vpa}</div>
+          <button className="modal__close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal__body">
+          {loading ? (
+            <p className="explanation-placeholder" style={{ textAlign: 'center', padding: 30 }}>⏳ Loading profile...</p>
+          ) : !profile?.exists ? (
+            <p className="explanation-placeholder" style={{ textAlign: 'center', padding: 30 }}>No profile data found for this VPA.</p>
+          ) : (
+            <>
+              {/* Stats row */}
+              <div className="audit-summary">
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-cyan)' }}>{profile.txn_count}</div>
+                  <div className="audit-stat__label">Transactions</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--text-primary)' }}>₹{profile.avg_amount?.toLocaleString()}</div>
+                  <div className="audit-stat__label">Avg Amount (μ)</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-purple)' }}>₹{profile.std_amount?.toLocaleString()}</div>
+                  <div className="audit-stat__label">Std Dev (σ)</div>
+                </div>
+                <div className="audit-stat">
+                  <div className="audit-stat__value" style={{ color: 'var(--accent-yellow)' }}>{profile.velocity}</div>
+                  <div className="audit-stat__label">Velocity (60s)</div>
+                </div>
+              </div>
+
+              {/* Spending curve */}
+              <div style={{ marginBottom: 16 }}>
+                <div className="form-label" style={{ marginBottom: 8 }}>Spending Curve (Last {profile.amount_history?.length || 0} Transactions)</div>
+                <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', padding: '12px 8px' }}>
+                  <SpendingChart
+                    amounts={profile.amount_history}
+                    avgAmount={profile.avg_amount}
+                    stdAmount={profile.std_amount}
+                  />
+                  <div style={{ display: 'flex', gap: 16, justifyContent: 'center', marginTop: 8 }}>
+                    <span style={{ fontSize: 10, color: '#22d3ee', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ width: 8, height: 3, background: '#22d3ee', borderRadius: 2, display: 'inline-block' }} /> Amount
+                    </span>
+                    <span style={{ fontSize: 10, color: '#6366f1', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ width: 8, height: 1, background: '#6366f1', borderRadius: 2, display: 'inline-block', borderTop: '1px dashed #6366f1' }} /> Mean (μ)
+                    </span>
+                    <span style={{ fontSize: 10, color: 'rgba(99,102,241,0.4)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ width: 8, height: 6, background: 'rgba(99,102,241,0.15)', borderRadius: 2, display: 'inline-block' }} /> ±2σ band
+                    </span>
+                    <span style={{ fontSize: 10, color: '#ef4444', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ width: 6, height: 6, background: '#ef4444', borderRadius: '50%', display: 'inline-block' }} /> Anomaly
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Recent transactions from log */}
+              {profile.recent_transactions?.length > 0 && (
+                <>
+                  <div className="form-label" style={{ marginBottom: 8 }}>Recent Session Activity</div>
+                  <div className="audit-table-wrap" style={{ maxHeight: 180 }}>
+                    <table className="audit-table">
+                      <thead>
+                        <tr><th>TXN ID</th><th>Amount</th><th>Hour</th><th>Risk</th><th>Decision</th></tr>
+                      </thead>
+                      <tbody>
+                        {profile.recent_transactions.map((t, i) => (
+                          <tr key={i}>
+                            <td>{t.txn_id}</td>
+                            <td>₹{t.amount?.toLocaleString()}</td>
+                            <td>{t.hour_of_day}:00</td>
+                            <td>{t.risk_score?.toFixed(4)}</td>
+                            <td><span className={`decision-badge decision-badge--${(t.decision||'allow').toLowerCase()}`}>{t.decision}</span></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="modal__footer">
+          <button className="btn-cancel" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /* ═══════════════════════════════════════════════════════
    RISK GAUGE COMPONENT
@@ -182,8 +651,19 @@ export default function App() {
   const [loading, setLoading] = useState('');
   const [explanations, setExplanations] = useState({});
   const [simulating, setSimulating] = useState(false);
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [language, setLanguage] = useState('english');
+  const [investigateVpa, setInvestigateVpa] = useState(null);
   const simRef = useRef(null);
   const feedRef = useRef(null);
+
+  // Handle result from manual test modal — push into live feed
+  const handleManualResult = useCallback((merged) => {
+    setTransactions(prev => [merged, ...prev].slice(0, 100));
+    setSelected(merged);
+    fetch(`${API}/metrics`).then(r => r.json()).then(setMetrics).catch(() => { });
+  }, []);
 
   // Fetch initial data
   useEffect(() => {
@@ -320,7 +800,10 @@ export default function App() {
                 >
                   <div className={`txn-row__dot txn-row__dot--${dec}`} />
                   <div className="txn-row__info">
-                    <div className="txn-row__vpa">{txn.vpa || 'unknown'}</div>
+                    <div className="txn-row__vpa txn-row__vpa--link"
+                      onClick={e => { e.stopPropagation(); setInvestigateVpa(txn.vpa); }}
+                      title="Click to investigate user"
+                    >{txn.vpa || 'unknown'}</div>
                     <div className="txn-row__meta">
                       {txn.txn_id} · {(txn.risk_score || 0).toFixed(2)}
                     </div>
@@ -372,24 +855,43 @@ export default function App() {
           <div className="card explanation-card">
             <div className="card__header">
               <span className="card__title">LLM Explanation</span>
-              {selectedExplanation?.llm_source && (
-                <span className="explanation-source">
-                  via {selectedExplanation.llm_source} · {selectedExplanation.llm_latency_ms}ms
-                </span>
-              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {selectedExplanation?.llm_source && (
+                  <span className="explanation-source">
+                    via {selectedExplanation.llm_source} · {selectedExplanation.llm_latency_ms}ms
+                  </span>
+                )}
+                <div className="lang-toggle">
+                  <button
+                    className={`lang-toggle__btn ${language === 'english' ? 'lang-toggle__btn--active' : ''}`}
+                    onClick={() => setLanguage('english')}
+                  >EN</button>
+                  <button
+                    className={`lang-toggle__btn ${language === 'hindi' ? 'lang-toggle__btn--active' : ''}`}
+                    onClick={() => setLanguage('hindi')}
+                  >हिंदी</button>
+                </div>
+              </div>
             </div>
             <div className="card__body">
-              {selectedExplanation?.explanation ? (
-                <p className="explanation-text">{selectedExplanation.explanation}</p>
-              ) : selected?.explanation && selected.explanation !== 'Generating...' ? (
-                <p className="explanation-text">{selected.explanation}</p>
-              ) : selected?.decision === 'ALLOW' ? (
-                <p className="explanation-placeholder">Transaction allowed — no explanation needed.</p>
-              ) : selected ? (
-                <p className="explanation-placeholder">⏳ Generating Hinglish explanation...</p>
-              ) : (
-                <p className="explanation-placeholder">Select a transaction to see the explanation.</p>
-              )}
+              {(() => {
+                const exp = selectedExplanation?.explanation || selected?.explanation;
+                if (!exp || exp === 'Generating...') {
+                  if (selected?.decision === 'ALLOW') {
+                    return <p className="explanation-placeholder">Transaction allowed — no explanation needed.</p>;
+                  } else if (selected) {
+                    return <p className="explanation-placeholder">⏳ Generating explanation...</p>;
+                  } else {
+                    return <p className="explanation-placeholder">Select a transaction to see the explanation.</p>;
+                  }
+                }
+                // Bilingual dict from backend
+                if (typeof exp === 'object' && exp.english) {
+                  return <p className="explanation-text">{exp[language] || exp.english}</p>;
+                }
+                // Legacy string fallback
+                return <p className="explanation-text">{exp}</p>;
+              })()}
             </div>
           </div>
 
@@ -520,7 +1022,29 @@ export default function App() {
         >
           🛑 Blacklisted VPA
         </button>
+        <div style={{ width: 1, height: 24, background: 'var(--border)', margin: '0 4px' }} />
+        <span className="demo-bar__label">Testing</span>
+        <button className="demo-btn demo-btn--purple" onClick={() => setShowManualModal(true)}>
+          🧪 Manual Test
+        </button>
+        <button className="demo-btn demo-btn--cyan" onClick={() => setShowBulkModal(true)}>
+          📁 Bulk Audit
+        </button>
       </footer>
+
+      {/* ── MODALS ─────────────────────────────────── */}
+      {showManualModal && (
+        <ManualTestModal
+          onClose={() => setShowManualModal(false)}
+          onResult={handleManualResult}
+        />
+      )}
+      {showBulkModal && (
+        <BulkAuditModal onClose={() => setShowBulkModal(false)} />
+      )}
+      {investigateVpa && (
+        <InvestigatorModal vpa={investigateVpa} onClose={() => setInvestigateVpa(null)} />
+      )}
     </div>
   );
 }

@@ -20,8 +20,8 @@ FRAUD_RATE = 0.02
 # ── VPA pools ──────────────────────────────────────────
 LEGIT_VPAS = [f"{fake.first_name().lower()}.{fake.last_name().lower()}@{random.choice(['ybl','paytm','oksbi','axl','ibl'])}"
               for _ in range(5000)]
-FRAUD_VPAS = ["fraud.user@ybl", "scam.king@paytm", "fake.merchant@oksbi",
-              "block.this@axl", "stolen.id@ibl"]
+FRAUD_VPAS = ["crypto.trader@ybl", "casino.chips@icici", "urgent.medical.fund@paytm",
+              "unverified.store@oksbi", "telegram.bets@axl"]
 
 DEVICE_IDS = [fake.uuid4() for _ in range(8000)]
 

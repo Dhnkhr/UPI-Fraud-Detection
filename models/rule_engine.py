@@ -37,15 +37,14 @@ def rule_engine(txn: dict) -> float | None:
     if vpa in _BLACKLIST:
         return 1.0
 
-    hist_avg = float(txn.get("historical_avg_amount", amount))
-    amount_ratio = amount / (hist_avg + 1.0)
+    z_score = float(txn.get("amount_zscore", 0.0))
 
-    # Rule 2: Very high amount + new recipient + highly unusual for user
-    if amount > 50000 and is_new_vpa and amount_ratio > 3.0:
+    # Rule 2: Very high amount + new recipient + Z-Score > 3σ (extreme outlier)
+    if amount > 50000 and is_new_vpa and z_score > 3.0:
         return 0.9
 
-    # Rule 3: Large late-night transaction + highly unusual for user
-    if hour in range(1, 5) and amount > 10000 and amount_ratio > 2.5:
+    # Rule 3: Large late-night transaction + Z-Score > 2.5σ
+    if hour in range(1, 5) and amount > 10000 and z_score > 2.5:
         return 0.85
 
     # Rule 4: Extreme velocity

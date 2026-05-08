@@ -1,6 +1,6 @@
 """
 144_Hz Copilot — FastAPI Application
-Endpoints: POST /transaction, GET /transactions, GET /metrics, GET /feature-store/stats, WebSocket /ws
+Endpoints: POST /transaction, POST /batch-audit, GET /transactions, GET /metrics, GET /feature-store/stats, WebSocket /ws
 """
 
 import asyncio
@@ -9,9 +9,12 @@ import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Optional
+from io import StringIO
+from typing import List, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -83,6 +86,7 @@ async def process_transaction(txn: TransactionInput):
     t_fs = time.perf_counter()
     fs_features = feature_store.lookup(
         vpa=txn_dict["vpa"],
+        amount=txn_dict["amount"],
         device_id=txn_dict.get("device_id"),
     )
     fs_lookup_ms = round((time.perf_counter() - t_fs) * 1000, 3)
@@ -96,6 +100,9 @@ async def process_transaction(txn: TransactionInput):
     # Always use feature store for historical_avg_amount (backend owns this)
     txn_dict["historical_avg_amount"] = fs_features["historical_avg_amount"]
 
+    # Z-Score: statistical anomaly signal (backend-computed, not overridable)
+    txn_dict["amount_zscore"] = fs_features["amount_zscore"]
+
     # Attach feature store metadata for observability
     txn_dict["fs_is_known_user"] = fs_features["is_known_user"]
 
@@ -106,6 +113,7 @@ async def process_transaction(txn: TransactionInput):
     result["latency"]["feature_store_ms"] = fs_lookup_ms
     result["latency"]["total_sync_ms"] = total_sync_ms
     result["txn_id"] = txn_id
+    result["amount_zscore"] = fs_features["amount_zscore"]
     result["explanation"] = "Generating..." if result["decision"] != "ALLOW" else None
 
     # ── Update Feature Store (post-scoring) ────────────────
@@ -230,6 +238,174 @@ async def _broadcast(data: dict):
             dead.add(ws)
     for d in dead:
         ws_clients.discard(d)
+
+
+# ── POST /batch-audit ─────────────────────────────────
+@app.post("/batch-audit")
+async def batch_audit(transactions: List[TransactionInput] = None):
+    """
+    Batch-audit a list of transactions using vectorised ML inference.
+    Accepts a JSON array of TransactionInput objects.
+    Returns per-transaction decisions with aggregate statistics.
+    """
+    from services.feature_eng import extract_features_df
+    from models.rule_engine import rule_engine
+    from config import THRESHOLD_ALLOW, THRESHOLD_ALERT, WEIGHT_ISO, WEIGHT_XGB
+    from services.scorer import normalize_iso_score
+
+    if not transactions or len(transactions) == 0:
+        return {"error": "No transactions provided", "results": []}
+
+    t_start = time.perf_counter()
+
+    # Convert to list of dicts
+    rows = [t.model_dump() for t in transactions]
+
+    # Enrich with feature store (per-transaction for Z-Score accuracy)
+    for row in rows:
+        fs = feature_store.lookup(
+            vpa=row["vpa"],
+            amount=row["amount"],
+            device_id=row.get("device_id"),
+        )
+        if row.get("txn_velocity") is None:
+            row["txn_velocity"] = fs["txn_velocity"]
+        if row.get("device_change") is None:
+            row["device_change"] = fs["device_change"]
+        row["historical_avg_amount"] = fs["historical_avg_amount"]
+        row["amount_zscore"] = fs["amount_zscore"]
+        row["fs_is_known_user"] = fs["is_known_user"]
+
+    df = pd.DataFrame(rows)
+
+    # Ensure required columns exist with defaults
+    defaults = {
+        "hour_of_day": 12, "day_of_week": 2, "is_new_vpa": 0,
+        "txn_velocity": 0, "device_change": 0, "location_mismatch": 0,
+        "vpa_age_days": 365, "receiver_txn_count": 50,
+        "historical_avg_amount": 0.0, "amount_zscore": 0.0,
+    }
+    for col, default in defaults.items():
+        if col not in df.columns:
+            df[col] = default
+
+    # ── Layer 1: Rule engine (per-row) ────────────────────
+    rule_scores = []
+    for _, row in df.iterrows():
+        rule_scores.append(rule_engine(row.to_dict()))
+    df["rule_score"] = rule_scores
+
+    # ── Layer 2+3: Vectorised ML inference ────────────────
+    t_ml = time.perf_counter()
+    X = extract_features_df(df)
+
+    iso_raw = store.iso_model.decision_function(X)
+    iso_scores = np.array([normalize_iso_score(s) for s in iso_raw])
+
+    xgb_scores = store.xgb_model.predict_proba(X)[:, 1]
+    ml_ms = round((time.perf_counter() - t_ml) * 1000, 2)
+
+    # ── Ensemble scoring ──────────────────────────────────
+    results = []
+    for i, row in df.iterrows():
+        rs = row["rule_score"]
+        iso_s = float(iso_scores[i])
+        xgb_s = float(xgb_scores[i])
+
+        if rs is not None and rs >= 0.9:
+            final = float(rs)
+            decision = "BLOCK"
+        elif rs is not None:
+            final = float(WEIGHT_ISO * iso_s + WEIGHT_XGB * xgb_s + 0.2 * rs)
+            final = max(0.0, min(1.0, final))
+            decision = "BLOCK" if final >= THRESHOLD_ALERT else "ALERT" if final >= THRESHOLD_ALLOW else "ALLOW"
+        else:
+            wt = WEIGHT_ISO + WEIGHT_XGB
+            final = float((WEIGHT_ISO / wt) * iso_s + (WEIGHT_XGB / wt) * xgb_s)
+            final = max(0.0, min(1.0, final))
+            decision = "BLOCK" if final >= THRESHOLD_ALERT else "ALERT" if final >= THRESHOLD_ALLOW else "ALLOW"
+
+        results.append({
+            "index": int(i),
+            "vpa": row.get("vpa", "unknown"),
+            "amount": float(row["amount"]),
+            "risk_score": round(final, 4),
+            "decision": decision,
+            "amount_zscore": round(float(row.get("amount_zscore", 0)), 4),
+            "components": {
+                "rule_engine": round(float(rs), 4) if rs is not None else None,
+                "isolation_forest": round(iso_s, 4),
+                "xgboost": round(xgb_s, 4),
+            },
+        })
+
+    total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+    n_total = len(results)
+    n_blocked = sum(1 for r in results if r["decision"] == "BLOCK")
+    n_alerted = sum(1 for r in results if r["decision"] == "ALERT")
+    n_allowed = sum(1 for r in results if r["decision"] == "ALLOW")
+    flagged = [r for r in results if r["decision"] in ("BLOCK", "ALERT")]
+
+    return {
+        "summary": {
+            "total": n_total,
+            "blocked": n_blocked,
+            "alerted": n_alerted,
+            "allowed": n_allowed,
+            "total_ms": total_ms,
+            "ml_inference_ms": ml_ms,
+            "throughput": f"{n_total} txns in {total_ms}ms",
+        },
+        "flagged": flagged,
+        "all_results": results,
+    }
+
+
+# ── POST /batch-audit/csv ─────────────────────────────
+@app.post("/batch-audit/csv")
+async def batch_audit_csv(file: UploadFile = File(...)):
+    """
+    Batch-audit from a CSV file upload.
+    Parses CSV into TransactionInput objects and delegates to batch_audit.
+    """
+    content = await file.read()
+    text = content.decode("utf-8")
+    df = pd.read_csv(StringIO(text))
+
+    # Map CSV columns to TransactionInput fields
+    txn_list = []
+    for _, row in df.iterrows():
+        txn_data = {}
+        for field_name in TransactionInput.model_fields:
+            if field_name in row.index and pd.notna(row[field_name]):
+                txn_data[field_name] = row[field_name]
+        txn_list.append(TransactionInput(**txn_data))
+
+    return await batch_audit(txn_list)
+
+
+# ── GET /user/{vpa}/profile ───────────────────────────
+@app.get("/user/{vpa}/profile")
+async def get_user_profile(vpa: str):
+    """
+    Fraud Investigator endpoint — returns full user profile
+    with spending history for chart visualization.
+    """
+    profile = feature_store.get_profile(vpa)
+
+    # Also gather recent transactions for this VPA from the log
+    recent_txns = [
+        {
+            "txn_id": t.get("txn_id"),
+            "amount": t.get("amount"),
+            "decision": t.get("decision"),
+            "risk_score": t.get("risk_score"),
+            "hour_of_day": t.get("hour_of_day"),
+        }
+        for t in txn_log if t.get("vpa") == vpa
+    ][:20]
+
+    return {**profile, "recent_transactions": recent_txns}
 
 
 # ── Health ────────────────────────────────────────────
