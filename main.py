@@ -14,6 +14,7 @@ from typing import List, Optional
 
 import numpy as np
 import pandas as pd
+import fastapi
 from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -48,6 +49,10 @@ class TransactionInput(BaseModel):
     receiver_txn_count: int = 50
     phone: Optional[str] = None   # for WhatsApp alerts
     device_id: Optional[str] = None  # for feature store device tracking
+    # V3: Real-world features (optional, defaults to 0)
+    failed_attempts_24h: int = 0
+    amount_deviation: float = 0.0
+    is_recurring: int = 0
 
 
 # ── Lifespan ──────────────────────────────────────────
@@ -71,6 +76,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+
+# ── GET /sample-vpas ──────────────────────────────────
+@app.get("/sample-vpas")
+async def sample_vpas():
+    """Return a random sample of VPAs from the feature store for realistic simulation."""
+    import random
+    all_vpas = list(feature_store._profiles.keys())
+    sample = random.sample(all_vpas, min(30, len(all_vpas))) if all_vpas else []
+    return {"vpas": sample}
 
 
 # ── POST /transaction ─────────────────────────────────
@@ -158,10 +174,10 @@ async def _async_explain_and_notify(txn_dict: dict, result: dict, txn_id: str):
             entry["llm_source"] = llm_result["source"]
             break
 
-    # Send WhatsApp if phone provided
+    # Send WhatsApp only on BLOCK (not ALERT — don't spam the user)
     phone = txn_dict.get("phone")
     whatsapp_result = None
-    if phone:
+    if phone and result["decision"] == "BLOCK":
         whatsapp_result = await loop.run_in_executor(
             None, send_whatsapp_alert,
             phone, txn_dict, result["risk_score"], result["decision"], explanation,
@@ -244,99 +260,50 @@ async def _broadcast(data: dict):
 @app.post("/batch-audit")
 async def batch_audit(transactions: List[TransactionInput] = None):
     """
-    Batch-audit a list of transactions using vectorised ML inference.
-    Accepts a JSON array of TransactionInput objects.
-    Returns per-transaction decisions with aggregate statistics.
+    Batch-audit a list of transactions.
+    Reuses the single-transaction scorer (which handles ONNX correctly).
     """
-    from services.feature_eng import extract_features_df
-    from models.rule_engine import rule_engine
-    from config import THRESHOLD_ALLOW, THRESHOLD_ALERT, WEIGHT_ISO, WEIGHT_XGB
-    from services.scorer import normalize_iso_score
-
     if not transactions or len(transactions) == 0:
         return {"error": "No transactions provided", "results": []}
 
     t_start = time.perf_counter()
-
-    # Convert to list of dicts
-    rows = [t.model_dump() for t in transactions]
-
-    # Enrich with feature store (per-transaction for Z-Score accuracy)
-    for row in rows:
-        fs = feature_store.lookup(
-            vpa=row["vpa"],
-            amount=row["amount"],
-            device_id=row.get("device_id"),
-        )
-        if row.get("txn_velocity") is None:
-            row["txn_velocity"] = fs["txn_velocity"]
-        if row.get("device_change") is None:
-            row["device_change"] = fs["device_change"]
-        row["historical_avg_amount"] = fs["historical_avg_amount"]
-        row["amount_zscore"] = fs["amount_zscore"]
-        row["fs_is_known_user"] = fs["is_known_user"]
-
-    df = pd.DataFrame(rows)
-
-    # Ensure required columns exist with defaults
-    defaults = {
-        "hour_of_day": 12, "day_of_week": 2, "is_new_vpa": 0,
-        "txn_velocity": 0, "device_change": 0, "location_mismatch": 0,
-        "vpa_age_days": 365, "receiver_txn_count": 50,
-        "historical_avg_amount": 0.0, "amount_zscore": 0.0,
-    }
-    for col, default in defaults.items():
-        if col not in df.columns:
-            df[col] = default
-
-    # ── Layer 1: Rule engine (per-row) ────────────────────
-    rule_scores = []
-    for _, row in df.iterrows():
-        rule_scores.append(rule_engine(row.to_dict()))
-    df["rule_score"] = rule_scores
-
-    # ── Layer 2+3: Vectorised ML inference ────────────────
-    t_ml = time.perf_counter()
-    X = extract_features_df(df)
-
-    iso_raw = store.iso_model.decision_function(X)
-    iso_scores = np.array([normalize_iso_score(s) for s in iso_raw])
-
-    xgb_scores = store.xgb_model.predict_proba(X)[:, 1]
-    ml_ms = round((time.perf_counter() - t_ml) * 1000, 2)
-
-    # ── Ensemble scoring ──────────────────────────────────
     results = []
-    for i, row in df.iterrows():
-        rs = row["rule_score"]
-        iso_s = float(iso_scores[i])
-        xgb_s = float(xgb_scores[i])
 
-        if rs is not None and rs >= 0.9:
-            final = float(rs)
-            decision = "BLOCK"
-        elif rs is not None:
-            final = float(WEIGHT_ISO * iso_s + WEIGHT_XGB * xgb_s + 0.2 * rs)
-            final = max(0.0, min(1.0, final))
-            decision = "BLOCK" if final >= THRESHOLD_ALERT else "ALERT" if final >= THRESHOLD_ALLOW else "ALLOW"
+    for i, txn in enumerate(transactions):
+        txn_dict = txn.model_dump()
+
+        # Feature store enrichment — use CSV values first, feature store as fallback
+        fs = feature_store.lookup(
+            vpa=txn_dict["vpa"],
+            amount=txn_dict["amount"],
+            device_id=txn_dict.get("device_id"),
+        )
+        if txn_dict.get("txn_velocity") is None:
+            txn_dict["txn_velocity"] = fs["txn_velocity"]
+        if txn_dict.get("device_change") is None:
+            txn_dict["device_change"] = fs["device_change"]
+
+        # Use feature store historical data ONLY if user is known
+        # Otherwise use the transaction's own amount as baseline (no anomaly signal)
+        if fs["is_known_user"] and fs["historical_avg_amount"] > 0:
+            txn_dict["historical_avg_amount"] = fs["historical_avg_amount"]
+            txn_dict["amount_zscore"] = fs["amount_zscore"]
         else:
-            wt = WEIGHT_ISO + WEIGHT_XGB
-            final = float((WEIGHT_ISO / wt) * iso_s + (WEIGHT_XGB / wt) * xgb_s)
-            final = max(0.0, min(1.0, final))
-            decision = "BLOCK" if final >= THRESHOLD_ALERT else "ALERT" if final >= THRESHOLD_ALLOW else "ALLOW"
+            # Unknown user: set historical avg = current amount (ratio ~1.0, z-score ~0)
+            txn_dict.setdefault("historical_avg_amount", txn_dict["amount"])
+            txn_dict.setdefault("amount_zscore", 0.0)
+
+        # Score using the same path as single /transaction endpoint
+        result = score_transaction(txn_dict, store.iso_model, store.xgb_model)
 
         results.append({
-            "index": int(i),
-            "vpa": row.get("vpa", "unknown"),
-            "amount": float(row["amount"]),
-            "risk_score": round(final, 4),
-            "decision": decision,
-            "amount_zscore": round(float(row.get("amount_zscore", 0)), 4),
-            "components": {
-                "rule_engine": round(float(rs), 4) if rs is not None else None,
-                "isolation_forest": round(iso_s, 4),
-                "xgboost": round(xgb_s, 4),
-            },
+            "index": i,
+            "vpa": txn_dict.get("vpa", "unknown"),
+            "amount": float(txn_dict["amount"]),
+            "risk_score": result["risk_score"],
+            "decision": result["decision"],
+            "amount_zscore": round(float(txn_dict.get("amount_zscore", 0)), 4),
+            "components": result["components"],
         })
 
     total_ms = round((time.perf_counter() - t_start) * 1000, 2)
@@ -353,7 +320,7 @@ async def batch_audit(transactions: List[TransactionInput] = None):
             "alerted": n_alerted,
             "allowed": n_allowed,
             "total_ms": total_ms,
-            "ml_inference_ms": ml_ms,
+            "ml_inference_ms": total_ms,
             "throughput": f"{n_total} txns in {total_ms}ms",
         },
         "flagged": flagged,
@@ -368,20 +335,73 @@ async def batch_audit_csv(file: UploadFile = File(...)):
     Batch-audit from a CSV file upload.
     Parses CSV into TransactionInput objects and delegates to batch_audit.
     """
-    content = await file.read()
-    text = content.decode("utf-8")
-    df = pd.read_csv(StringIO(text))
+    try:
+        content = await file.read()
+        text = content.decode("utf-8")
+        # Force string columns so pandas doesn't mangle phone numbers
+        df = pd.read_csv(StringIO(text), dtype={"phone": str, "device_id": str, "vpa": str})
 
-    # Map CSV columns to TransactionInput fields
-    txn_list = []
-    for _, row in df.iterrows():
-        txn_data = {}
-        for field_name in TransactionInput.model_fields:
-            if field_name in row.index and pd.notna(row[field_name]):
-                txn_data[field_name] = row[field_name]
-        txn_list.append(TransactionInput(**txn_data))
+        # Extract ground truth labels if present
+        ground_truth = None
+        if "is_fraud" in df.columns:
+            ground_truth = df["is_fraud"].values.astype(int).tolist()
 
-    return await batch_audit(txn_list)
+        # Map CSV columns to TransactionInput fields
+        txn_list = []
+        for idx, row in df.iterrows():
+            txn_data = {}
+            for field_name in TransactionInput.model_fields:
+                if field_name in row.index and pd.notna(row[field_name]):
+                    val = row[field_name]
+                    # Skip 'nan' strings
+                    if isinstance(val, str) and val.lower() == 'nan':
+                        continue
+                    # Force string fields
+                    if field_name in ("vpa", "phone", "device_id"):
+                        val = str(val)
+                    # Force int fields
+                    elif field_name in ("hour_of_day", "day_of_week", "is_new_vpa",
+                                         "txn_velocity", "device_change",
+                                         "location_mismatch", "vpa_age_days",
+                                         "receiver_txn_count"):
+                        val = int(float(val))  # int(float()) handles "3.0" strings
+                    # Force float fields
+                    elif field_name == "amount":
+                        val = float(val)
+                    txn_data[field_name] = val
+            txn_list.append(TransactionInput(**txn_data))
+
+        result = await batch_audit(txn_list)
+
+        # If ground truth labels exist, compute precision/recall/F1
+        if ground_truth and result.get("all_results"):
+            predictions = [1 if r["decision"] in ("BLOCK", "ALERT") else 0
+                           for r in result["all_results"]]
+            tp = sum(1 for p, g in zip(predictions, ground_truth) if p == 1 and g == 1)
+            fp = sum(1 for p, g in zip(predictions, ground_truth) if p == 1 and g == 0)
+            tn = sum(1 for p, g in zip(predictions, ground_truth) if p == 0 and g == 0)
+            fn = sum(1 for p, g in zip(predictions, ground_truth) if p == 0 and g == 1)
+
+            precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+            accuracy = (tp + tn) / len(ground_truth) if len(ground_truth) > 0 else 0.0
+
+            result["evaluation"] = {
+                "precision": round(precision, 4),
+                "recall": round(recall, 4),
+                "f1_score": round(f1, 4),
+                "accuracy": round(accuracy, 4),
+                "confusion_matrix": {"tp": tp, "fp": fp, "tn": tn, "fn": fn},
+                "total_fraud": sum(ground_truth),
+                "total_legit": len(ground_truth) - sum(ground_truth),
+            }
+
+        return result
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {"error": f"CSV processing failed: {str(e)}", "flagged": [], "summary": None}
 
 
 # ── GET /user/{vpa}/profile ───────────────────────────
@@ -406,6 +426,101 @@ async def get_user_profile(vpa: str):
     ][:20]
 
     return {**profile, "recent_transactions": recent_txns}
+
+
+# ── POST /webhook/whatsapp — Twilio incoming webhook ──
+@app.post("/webhook/whatsapp")
+async def whatsapp_webhook(
+    From: str = fastapi.Form(""),
+    Body: str = fastapi.Form(""),
+):
+    """
+    Twilio calls this when a user replies to a WhatsApp alert.
+    Handles YES (approve) / NO (confirm block) overrides.
+    """
+    from services.whatsapp import handle_reply, send_reply
+
+    loop = asyncio.get_event_loop()
+
+    # Process the reply
+    result = handle_reply(From, Body)
+
+    # Send confirmation back to user
+    await loop.run_in_executor(
+        None, send_reply, From, result["reply_message"]
+    )
+
+    # If the user approved a blocked transaction, update the log
+    if result["action"] == "approved":
+        txn_id = result["txn_id"]
+        for entry in txn_log:
+            if entry.get("txn_id") == txn_id:
+                entry["decision"] = "ALLOW"
+                entry["overridden"] = True
+                entry["override_source"] = "whatsapp"
+                break
+
+        # Broadcast the override to all dashboard clients
+        await _broadcast({
+            "type": "override_update",
+            "txn_id": txn_id,
+            "new_decision": "ALLOW",
+            "source": "whatsapp",
+            "message": f"User approved transaction #{txn_id} via WhatsApp",
+        })
+
+    elif result["action"] == "confirmed_block":
+        txn_id = result["txn_id"]
+        # Broadcast confirmation to dashboard
+        await _broadcast({
+            "type": "override_update",
+            "txn_id": txn_id,
+            "new_decision": "BLOCK",
+            "source": "whatsapp",
+            "message": f"User confirmed block on transaction #{txn_id} via WhatsApp",
+        })
+
+    # Return TwiML empty response (Twilio expects this)
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(
+        content="<Response></Response>",
+        media_type="application/xml",
+    )
+
+
+# ── POST /override/{txn_id} — Dashboard override ─────
+class OverrideInput(BaseModel):
+    new_decision: str = "ALLOW"
+    source: str = "dashboard"
+
+@app.post("/override/{txn_id}")
+async def override_transaction(txn_id: str, override: OverrideInput):
+    """
+    Override a blocked/alerted transaction from the dashboard.
+    Updates the log and broadcasts to all WebSocket clients.
+    """
+    found = False
+    for entry in txn_log:
+        if entry.get("txn_id") == txn_id:
+            entry["decision"] = override.new_decision
+            entry["overridden"] = True
+            entry["override_source"] = override.source
+            found = True
+            break
+
+    if not found:
+        return {"status": "error", "message": f"Transaction {txn_id} not found"}
+
+    # Broadcast the override to all dashboard clients
+    await _broadcast({
+        "type": "override_update",
+        "txn_id": txn_id,
+        "new_decision": override.new_decision,
+        "source": override.source,
+        "message": f"Transaction #{txn_id} overridden to {override.new_decision} via {override.source}",
+    })
+
+    return {"status": "ok", "txn_id": txn_id, "new_decision": override.new_decision}
 
 
 # ── Health ────────────────────────────────────────────

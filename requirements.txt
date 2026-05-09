@@ -12,3 +12,4 @@ twilio
 joblib
 matplotlib
 seaborn
+python-dotenv

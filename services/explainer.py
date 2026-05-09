@@ -16,10 +16,10 @@ def _get_client():
     global _client
     if _client is None:
         from groq import Groq
-        api_key = os.environ.get("GROQ_API_KEY", "")
-        if not api_key:
+        from config import GROQ_API_KEY
+        if not GROQ_API_KEY:
             return None
-        _client = Groq(api_key=api_key)
+        _client = Groq(api_key=GROQ_API_KEY)
     return _client
 
 
@@ -39,28 +39,53 @@ def explain_sync(txn: dict, score: float) -> dict:
         latency = round((time.perf_counter() - t0) * 1000, 2)
         return {"explanation": explanation, "latency_ms": latency, "source": "template"}
 
-    prompt = f"""You are a fraud analyst for a UPI payment system. A transaction was flagged with risk score {score:.2f}/1.00.
+    # Translate technical signals into human-friendly descriptions
+    zscore = float(txn.get('amount_zscore', 0))
+    amount = float(txn.get('amount', 0))
+    hour = int(txn.get('hour_of_day', txn.get('hour', 12)))
+    velocity = int(txn.get('txn_velocity', 0))
 
-Transaction context (PII removed):
-- Amount: Rs.{txn.get('amount', 0):,.0f}
-- Time: {txn.get('hour_of_day', txn.get('hour', 12))}:00 hrs
-- New recipient: {'Yes' if txn.get('is_new_vpa') else 'No'}
-- Transactions in last 10 min: {txn.get('txn_velocity', 0)}
-- Device change detected: {'Yes' if txn.get('device_change') else 'No'}
-- Location mismatch: {'Yes' if txn.get('location_mismatch') else 'No'}
-- VPA age: {txn.get('vpa_age_days', 0)} days
-- Z-Score: {txn.get('amount_zscore', 0)}
+    triggers = []
+    if zscore > 2:
+        triggers.append(f"this amount (Rs.{amount:,.0f}) is unusually large compared to your normal spending pattern")
+    if txn.get('is_new_vpa'):
+        triggers.append("you are sending money to someone you have never paid before")
+    if hour in range(0, 6):
+        triggers.append(f"this payment was made at an unusual hour ({hour}:00 AM)")
+    if velocity > 3:
+        triggers.append(f"you made {velocity} payments in a very short time")
+    if txn.get('device_change'):
+        triggers.append("this payment was made from a new or different device")
+    if txn.get('location_mismatch'):
+        triggers.append("this payment came from an unusual location")
 
-Generate an explanation in exactly two sentences. Be specific about the triggers.
+    if not triggers:
+        triggers.append("multiple safety checks were triggered at the same time")
+
+    trigger_summary = "; ".join(triggers[:3])
+
+    prompt = f"""You are a banking safety assistant explaining a flagged UPI payment to an everyday user.
+
+Why this payment was flagged: {trigger_summary}.
+Amount: Rs.{amount:,.0f} | Risk score: {score:.2f}/1.00
+
+IMPORTANT RULES:
+- Write like you are talking to a regular person, NOT a tech expert.
+- NEVER use technical terms like "Z-Score", "anomaly", "velocity", "VPA age", "deviation", "threshold", or "statistical".
+- Use simple words like "unusually large", "first time", "too many payments", "odd timing", "new phone/device".
+- Be warm and reassuring — explain WHY it was blocked and that it is for their safety.
+
+Generate exactly 2 short sentences.
 Return the result strictly as a JSON object with two keys:
-1. "english": Professional English explanation (2 sentences, under 50 words).
-2. "hindi": Pure Hindi explanation in Devanagari script (2 sentences, under 50 words). Do NOT use Romanized Hindi.
+1. "english": Simple English explanation (2 sentences, under 50 words). A 10th-grader should understand it.
+2. "hindi": Simple Hindi explanation in Devanagari script (2 sentences, under 50 words). Do NOT use Romanized Hindi or English words.
 
 Return ONLY the JSON object, no markdown formatting."""
 
     try:
+        from config import GROQ_MODEL
         response = client.chat.completions.create(
-            model=os.environ.get("GROQ_MODEL", "llama3-8b-8192"),
+            model=GROQ_MODEL,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=250,
             temperature=0.3,

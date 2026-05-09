@@ -1,14 +1,18 @@
 """
 144_Hz Copilot — Model Store & Startup
-Loads all models once at boot, warms them up for consistent latency,
+Loads ONNX Runtime models for ultra-fast inference, warms them up,
 and seeds the in-memory feature store with historical user profiles.
 """
 
 import json
 import os
+import time
 import numpy as np
-import joblib
-from config import ISO_MODEL_PATH, XGB_MODEL_PATH, BLACKLIST_PATH, METRICS_PATH, DATASET_PATH
+from config import ISO_MODEL_PATH, XGB_MODEL_PATH, BLACKLIST_PATH, METRICS_PATH, DATASET_PATH, MODEL_DIR
+
+# ONNX model paths (converted from sklearn/xgboost)
+ONNX_ISO_PATH = os.path.join(MODEL_DIR, "iso_forest.onnx")
+ONNX_XGB_PATH = os.path.join(MODEL_DIR, "xgb_model.onnx")
 
 
 class ModelStore:
@@ -17,6 +21,7 @@ class ModelStore:
     xgb_model = None
     metrics: dict = {}
     ready: bool = False
+    using_onnx: bool = False
 
 
 store = ModelStore()
@@ -31,19 +36,65 @@ def load_all():
     blacklist = load_blacklist(BLACKLIST_PATH)
     print(f"[startup] Blacklist: {len(blacklist)} VPAs")
 
-    print("[startup] Loading IsolationForest...")
-    store.iso_model = joblib.load(ISO_MODEL_PATH)
+    dummy = np.zeros((1, 16), dtype=np.float32)  # V3: 16 features
 
-    print("[startup] Loading XGBoost...")
-    store.xgb_model = joblib.load(XGB_MODEL_PATH)
+    # ── Try ONNX Runtime first (4-5x faster) ──────────────
+    if os.path.exists(ONNX_ISO_PATH) and os.path.exists(ONNX_XGB_PATH):
+        try:
+            import onnxruntime as ort
 
-    # Warmup — first sklearn/xgboost predict has JIT overhead
-    print("[startup] Warming up models...")
-    dummy = np.zeros((1, 9))
-    store.iso_model.decision_function(dummy)
-    store.xgb_model.predict_proba(dummy)
-    store.iso_model.decision_function(dummy)  # second warmup pass
-    store.xgb_model.predict_proba(dummy)
+            print("[startup] Loading ONNX Runtime models...")
+            opts = ort.SessionOptions()
+            opts.inter_op_num_threads = 1
+            opts.intra_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+            store.iso_model = ort.InferenceSession(ONNX_ISO_PATH, opts)
+            store.xgb_model = ort.InferenceSession(ONNX_XGB_PATH, opts)
+            store.using_onnx = True
+
+            # Warmup ONNX sessions
+            print("[startup] Warming up ONNX sessions (10 passes)...")
+            iso_name = store.iso_model.get_inputs()[0].name
+            xgb_name = store.xgb_model.get_inputs()[0].name
+            for _ in range(10):
+                store.iso_model.run(None, {iso_name: dummy})
+                store.xgb_model.run(None, {xgb_name: dummy})
+
+            # Benchmark
+            t0 = time.perf_counter()
+            store.iso_model.run(None, {iso_name: dummy})
+            iso_ms = round((time.perf_counter() - t0) * 1000, 2)
+            t0 = time.perf_counter()
+            store.xgb_model.run(None, {xgb_name: dummy})
+            xgb_ms = round((time.perf_counter() - t0) * 1000, 2)
+            print(f"[startup] ONNX warmed — ISO: {iso_ms}ms, XGB: {xgb_ms}ms")
+        except ImportError:
+            print("[startup] onnxruntime not installed, falling back to sklearn...")
+            store.using_onnx = False
+    else:
+        print("[startup] ONNX models not found, using sklearn/joblib...")
+
+    # ── Fallback: sklearn/joblib ──────────────────────────
+    if not store.using_onnx:
+        import joblib
+
+        print("[startup] Loading sklearn models...")
+        store.iso_model = joblib.load(ISO_MODEL_PATH)
+        store.xgb_model = joblib.load(XGB_MODEL_PATH)
+
+        print("[startup] Warming up sklearn models (10 passes)...")
+        for _ in range(10):
+            store.iso_model.decision_function(dummy)
+            store.xgb_model.predict_proba(dummy)
+
+        t0 = time.perf_counter()
+        store.iso_model.decision_function(dummy)
+        iso_ms = round((time.perf_counter() - t0) * 1000, 2)
+        t0 = time.perf_counter()
+        store.xgb_model.predict_proba(dummy)
+        xgb_ms = round((time.perf_counter() - t0) * 1000, 2)
+        print(f"[startup] sklearn warmed — ISO: {iso_ms}ms, XGB: {xgb_ms}ms")
 
     # ── Seed Feature Store from training data ──────────────
     if os.path.exists(DATASET_PATH):
@@ -63,5 +114,6 @@ def load_all():
     except FileNotFoundError:
         store.metrics = {}
 
+    engine = "ONNX Runtime" if store.using_onnx else "sklearn"
     store.ready = True
-    print("[startup] All models loaded and warmed up!")
+    print(f"[startup] All models loaded ({engine}) and warmed up!")

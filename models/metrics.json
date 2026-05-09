@@ -1,25 +1,32 @@
 {
-  "precision": 0.9756,
-  "recall": 1.0,
-  "f1_score": 0.9877,
-  "auc_roc": 1.0,
+  "precision": 1.0,
+  "recall": 0.9628,
+  "f1_score": 0.9811,
+  "auc_roc": 0.9977,
   "confusion_matrix": {
-    "tn": 9795,
-    "fp": 5,
-    "fn": 0,
-    "tp": 200
+    "tn": 20207,
+    "fp": 0,
+    "fn": 141,
+    "tp": 3652
   },
   "feature_importance": {
-    "vpa_age_days_log": 0.9370605945587158,
-    "amount_log": 0.019373321905732155,
-    "txn_velocity": 0.017007166519761086,
-    "is_new_vpa": 0.011323057115077972,
-    "location_mismatch": 0.005649533588439226,
-    "amount_to_avg_ratio": 0.005204484332352877,
-    "device_change": 0.002633234253153205,
-    "hour_cos": 0.001641121576540172,
-    "hour_sin": 0.00010746719635790214
+    "amount_log": 0.2559080421924591,
+    "velocity_amount_risk": 0.19527365267276764,
+    "vpa_age_days_log": 0.18028385937213898,
+    "is_new_vpa": 0.06813319027423859,
+    "txn_velocity": 0.06657472997903824,
+    "multi_risk_score": 0.05399920791387558,
+    "receiver_risk": 0.03722226247191429,
+    "device_change": 0.027363406494259834,
+    "is_recurring": 0.024544192478060722,
+    "amount_to_avg_ratio": 0.023611271753907204,
+    "failed_attempts_24h": 0.016934189945459366,
+    "amount_deviation": 0.013501711189746857,
+    "night_flag": 0.012523146346211433,
+    "hour_sin": 0.009090252220630646,
+    "hour_cos": 0.00783918984234333,
+    "location_mismatch": 0.007197706960141659
   },
-  "training_samples": 78400,
-  "test_samples": 10000
+  "training_samples": 161660,
+  "test_samples": 24000
 }

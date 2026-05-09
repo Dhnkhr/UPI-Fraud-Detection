@@ -7,27 +7,27 @@ const API = 'http://localhost:8000';
 /* ═══════════════════════════════════════════════════════
    RANDOMIZED TRANSACTION GENERATORS
    ═══════════════════════════════════════════════════════ */
-const FIRST = ['rahul', 'priya', 'amit', 'sneha', 'vikram', 'anita', 'karan', 'pooja', 'arjun', 'meera', 'ravi', 'neha', 'suresh', 'divya', 'mohit', 'kavita', 'deepak', 'swati', 'nikhil', 'jaya'];
-const LAST = ['kumar', 'sharma', 'patel', 'singh', 'gupta', 'verma', 'joshi', 'reddy', 'nair', 'mehta', 'das', 'rao', 'mishra', 'iyer', 'shah', 'pandey', 'jain', 'agarwal', 'bhat', 'chauhan'];
-const DOMAINS = ['ybl', 'paytm', 'oksbi', 'axl', 'ibl', 'apl', 'fbl'];
+const FALLBACK_VPAS = ['rahul.kumar@ybl', 'priya.sharma@paytm', 'amit.patel@oksbi', 'sneha.gupta@axl', 'vikram.singh@ibl'];
 const BLACKLIST = ['crypto.trader@ybl', 'casino.chips@icici', 'urgent.medical.fund@paytm', 'unverified.store@oksbi', 'telegram.bets@axl'];
+
+// Populated from feature store via /sample-vpas on mount
+let KNOWN_VPAS = [...FALLBACK_VPAS];
+fetch(`${API}/sample-vpas`)
+  .then(r => r.json())
+  .then(data => { if (data.vpas?.length > 0) KNOWN_VPAS = data.vpas; })
+  .catch(() => {});
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const randFloat = (min, max) => +(Math.random() * (max - min) + min).toFixed(2);
 
-function randomVPA() {
-  return `${pick(FIRST)}.${pick(LAST)}@${pick(DOMAINS)}`;
-}
-
 function generateNormal() {
   return {
-    vpa: randomVPA(),
+    vpa: pick(KNOWN_VPAS),
     amount: pick([randFloat(50, 500), randFloat(100, 2000), randFloat(200, 5000), randFloat(10, 800)]),
     hour_of_day: rand(8, 22),
     day_of_week: rand(0, 6),
-    is_new_vpa: Math.random() < 0.1 ? 1 : 0,
-    // txn_velocity & device_change computed by Feature Store
+    is_new_vpa: 0,
     location_mismatch: 0,
     vpa_age_days: rand(90, 1800),
     receiver_txn_count: rand(10, 500),
@@ -37,7 +37,7 @@ function generateNormal() {
 function generateSuspicious() {
   const pattern = pick(['night_high', 'velocity', 'device_loc', 'new_big']);
   const base = {
-    vpa: randomVPA(),
+    vpa: pick(KNOWN_VPAS),
     day_of_week: rand(0, 6),
     receiver_txn_count: rand(1, 10),
   };
@@ -72,7 +72,6 @@ function generateFraud() {
     hour_of_day: rand(0, 23),
     day_of_week: rand(0, 6),
     is_new_vpa: rand(0, 1),
-    // txn_velocity & device_change computed by Feature Store
     location_mismatch: rand(0, 1),
     vpa_age_days: rand(0, 100),
     receiver_txn_count: rand(0, 20),
@@ -95,6 +94,7 @@ function ManualTestModal({ onClose, onResult }) {
   const [form, setForm] = useState({
     vpa: '', amount: '', hour_of_day: 12,
     is_new_vpa: 0, device_change: 0, location_mismatch: 0,
+    phone: '',
   });
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
@@ -114,6 +114,7 @@ function ManualTestModal({ onClose, onResult }) {
         day_of_week: new Date().getDay(),
         vpa_age_days: 365,
         receiver_txn_count: 50,
+        ...(form.phone ? { phone: form.phone } : {}),
       };
       const res = await fetch(`${API}/transaction`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -134,7 +135,7 @@ function ManualTestModal({ onClose, onResult }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <div className="modal__title">🧪 Single Manual Test</div>
+          <div className="modal__title">Single Manual Test</div>
           <button className="modal__close" onClick={onClose}>×</button>
         </div>
         <div className="modal__body">
@@ -148,6 +149,11 @@ function ManualTestModal({ onClose, onResult }) {
               <label className="form-label">Amount (₹)</label>
               <input className="form-input" type="number" placeholder="1000"
                 value={form.amount} onChange={e => set('amount', e.target.value)} />
+            </div>
+            <div className="form-group form-group--full">
+              <label className="form-label">WhatsApp Phone (optional)</label>
+              <input className="form-input" type="tel" placeholder="+918003941383"
+                value={form.phone} onChange={e => set('phone', e.target.value)} />
             </div>
             <div className="form-group form-group--full">
               <label className="form-label">Hour of Day ({form.hour_of_day}:00)</label>
@@ -180,7 +186,7 @@ function ManualTestModal({ onClose, onResult }) {
                   {result.risk_score.toFixed(4)}
                 </div>
                 <span className={`decision-badge decision-badge--${result.decision.toLowerCase()}`}>
-                  {result.decision === 'BLOCK' ? '🛑' : result.decision === 'ALERT' ? '⚠️' : '✅'} {result.decision}
+                  {result.decision === 'BLOCK' ? '' : result.decision === 'ALERT' ? '' : ''} {result.decision}
                 </span>
               </div>
               <div className="manual-result__details">
@@ -193,7 +199,7 @@ function ManualTestModal({ onClose, onResult }) {
                   <div className="manual-result__detail-label">Latency</div>
                 </div>
                 <div className="manual-result__detail">
-                  <div className="manual-result__detail-val">{result.short_circuit ? '⚡ Yes' : 'No'}</div>
+                  <div className="manual-result__detail-val">{result.short_circuit ? 'Yes' : 'No'}</div>
                   <div className="manual-result__detail-label">Short Circuit</div>
                 </div>
               </div>
@@ -203,7 +209,7 @@ function ManualTestModal({ onClose, onResult }) {
         <div className="modal__footer">
           <button className="btn-cancel" onClick={onClose}>Close</button>
           <button className="btn-submit" onClick={handleSubmit} disabled={submitting}>
-            {submitting ? '⏳ Scoring...' : '🚀 Score Transaction'}
+            {submitting ? 'Scoring...' : 'Score Transaction'}
           </button>
         </div>
       </div>
@@ -285,7 +291,7 @@ function BulkAuditModal({ onClose }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className={`modal ${results ? 'modal--wide' : ''}`} onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <div className="modal__title">📁 Bulk File Audit</div>
+          <div className="modal__title">Bulk File Audit</div>
           <button className="modal__close" onClick={onClose}>×</button>
         </div>
         <div className="modal__body">
@@ -298,11 +304,11 @@ function BulkAuditModal({ onClose }) {
                 onDrop={handleDrop}
                 onClick={() => fileRef.current?.click()}
               >
-                <div className="dropzone__icon">📂</div>
+                <div className="dropzone__icon"></div>
                 <div className="dropzone__title">Drop your file here or click to browse</div>
                 <div className="dropzone__hint">Accepts .json (array of transactions) or .csv files</div>
                 {file && (
-                  <div className="dropzone__file">📄 {file.name} ({(file.size / 1024).toFixed(1)} KB)</div>
+                  <div className="dropzone__file">{file.name} ({(file.size / 1024).toFixed(1)} KB)</div>
                 )}
                 <input ref={fileRef} type="file" accept=".json,.csv" hidden
                   onChange={e => handleFile(e.target.files[0])} />
@@ -320,12 +326,12 @@ function BulkAuditModal({ onClose }) {
                 </div>
               )}
 
-              {error && <p style={{ color: 'var(--accent-red)', marginTop: 12, fontSize: 13 }}>❌ {error}</p>}
+              {error && <p style={{ color: 'var(--accent-red)', marginTop: 12, fontSize: 13 }}>{error}</p>}
             </>
           ) : (
             <>
               <div className="audit-throughput">
-                ⚡ {summary.throughput} — ML inference: {summary.ml_inference_ms}ms
+                {summary.throughput} — ML inference: {summary.ml_inference_ms}ms
               </div>
 
               <div className="audit-summary">
@@ -346,6 +352,67 @@ function BulkAuditModal({ onClose }) {
                   <div className="audit-stat__label">Blocked</div>
                 </div>
               </div>
+
+              {/* Evaluation metrics (shown when is_fraud column exists in CSV) */}
+              {results?.evaluation && (
+                <div style={{ marginBottom: 16 }}>
+                  <div className="form-label" style={{ marginBottom: 8 }}>
+                    Model Evaluation (vs Ground Truth)
+                  </div>
+                  <div className="audit-summary">
+                    <div className="audit-stat">
+                      <div className="audit-stat__value" style={{ color: 'var(--accent)' }}>
+                        {(results.evaluation.precision * 100).toFixed(1)}%
+                      </div>
+                      <div className="audit-stat__label">Precision</div>
+                    </div>
+                    <div className="audit-stat">
+                      <div className="audit-stat__value" style={{ color: 'var(--accent)' }}>
+                        {(results.evaluation.recall * 100).toFixed(1)}%
+                      </div>
+                      <div className="audit-stat__label">Recall</div>
+                    </div>
+                    <div className="audit-stat">
+                      <div className="audit-stat__value" style={{ color: 'var(--accent)' }}>
+                        {(results.evaluation.f1_score * 100).toFixed(1)}%
+                      </div>
+                      <div className="audit-stat__label">F1 Score</div>
+                    </div>
+                    <div className="audit-stat">
+                      <div className="audit-stat__value" style={{ color: 'var(--accent)' }}>
+                        {(results.evaluation.accuracy * 100).toFixed(1)}%
+                      </div>
+                      <div className="audit-stat__label">Accuracy</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
+                    <div className="audit-stat" style={{ padding: 8 }}>
+                      <div className="audit-stat__value" style={{ color: 'var(--accent-green)', fontSize: 18 }}>
+                        {results.evaluation.confusion_matrix.tp}
+                      </div>
+                      <div className="audit-stat__label">True Positive</div>
+                    </div>
+                    <div className="audit-stat" style={{ padding: 8 }}>
+                      <div className="audit-stat__value" style={{ color: 'var(--accent-red)', fontSize: 18 }}>
+                        {results.evaluation.confusion_matrix.fp}
+                      </div>
+                      <div className="audit-stat__label">False Positive</div>
+                    </div>
+                    <div className="audit-stat" style={{ padding: 8 }}>
+                      <div className="audit-stat__value" style={{ color: 'var(--accent-green)', fontSize: 18 }}>
+                        {results.evaluation.confusion_matrix.tn}
+                      </div>
+                      <div className="audit-stat__label">True Negative</div>
+                    </div>
+                    <div className="audit-stat" style={{ padding: 8 }}>
+                      <div className="audit-stat__value" style={{ color: 'var(--accent-red)', fontSize: 18 }}>
+                        {results.evaluation.confusion_matrix.fn}
+                      </div>
+                      <div className="audit-stat__label">False Negative</div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {flagged.length > 0 ? (
                 <>
@@ -376,7 +443,7 @@ function BulkAuditModal({ onClose }) {
                 </>
               ) : (
                 <p className="explanation-placeholder" style={{ textAlign: 'center', padding: 20 }}>
-                  ✅ All transactions passed — no flags raised.
+                  All transactions passed — no flags raised.
                 </p>
               )}
             </>
@@ -394,7 +461,7 @@ function BulkAuditModal({ onClose }) {
             <>
               <button className="btn-cancel" onClick={onClose}>Cancel</button>
               <button className="btn-submit" onClick={handleUpload} disabled={!file || processing}>
-                {processing ? '⏳ Processing...' : '🚀 Run Audit'}
+                {processing ? 'Processing...' : 'Run Audit'}
               </button>
             </>
           )}
@@ -466,7 +533,7 @@ function InvestigatorModal({ vpa, onClose }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal modal--wide" onClick={e => e.stopPropagation()}>
         <div className="modal__header">
-          <div className="modal__title">🔍 Fraud Investigator — {vpa}</div>
+          <div className="modal__title">Fraud Investigator — {vpa}</div>
           <button className="modal__close" onClick={onClose}>×</button>
         </div>
         <div className="modal__body">
@@ -596,7 +663,7 @@ function RiskGauge({ score, decision }) {
       </svg>
       {decision && (
         <div className={`gauge-decision gauge-decision--${decision.toLowerCase()}`}>
-          {decision === 'BLOCK' ? '🛑 ' : decision === 'ALERT' ? '⚠️ ' : '✅ '}
+          {decision === 'BLOCK' ? '' : decision === 'ALERT' ? '' : ''}
           {decision}
         </div>
       )}
@@ -610,10 +677,11 @@ function RiskGauge({ score, decision }) {
 function LatencyBars({ latency }) {
   const bars = [
     { label: 'Feature Store', key: 'feature_store_ms', color: '#f472b6', max: 2 },
-    { label: 'Rule Engine', key: 'rule_engine_ms', color: '#22d3ee', max: 10 },
-    { label: 'IsolationForest', key: 'isolation_forest_ms', color: '#a855f7', max: 20 },
-    { label: 'XGBoost', key: 'xgboost_ms', color: '#6366f1', max: 20 },
-    { label: 'Total Sync', key: 'total_sync_ms', color: '#10b981', max: 50 },
+    { label: 'Rule Engine', key: 'rule_engine_ms', color: '#2563eb', max: 2 },
+    { label: 'Feature Eng', key: 'feature_eng_ms', color: '#fbbf24', max: 2 },
+    { label: 'IsolationForest', key: 'isolation_forest_ms', color: '#2563eb', max: 5 },
+    { label: 'XGBoost', key: 'xgboost_ms', color: '#2563eb', max: 5 },
+    { label: 'Total Sync', key: 'total_sync_ms', color: '#10b981', max: 10 },
   ];
 
   return (
@@ -655,8 +723,22 @@ export default function App() {
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [language, setLanguage] = useState('english');
   const [investigateVpa, setInvestigateVpa] = useState(null);
+  const [theme, setTheme] = useState('light');
+  const [feedSearch, setFeedSearch] = useState('');
+  const [feedFilter, setFeedFilter] = useState('all');
   const simRef = useRef(null);
   const feedRef = useRef(null);
+
+  // Filtered transactions based on search + filter
+  const filteredTransactions = transactions.filter(txn => {
+    const matchesFilter = feedFilter === 'all' || (txn.decision || 'ALLOW').toUpperCase() === feedFilter;
+    if (!matchesFilter) return false;
+    if (!feedSearch) return true;
+    const q = feedSearch.toLowerCase();
+    return (txn.vpa || '').toLowerCase().includes(q)
+      || (txn.txn_id || '').toLowerCase().includes(q)
+      || String(txn.amount || '').includes(q);
+  });
 
   // Handle result from manual test modal — push into live feed
   const handleManualResult = useCallback((merged) => {
@@ -682,8 +764,22 @@ export default function App() {
     if (msg.type === 'explanation_update') {
       setExplanations(prev => ({ ...prev, [msg.txn_id]: msg }));
       fetch(`${API}/metrics`).then(r => r.json()).then(setMetrics).catch(() => { });
-    } else if (msg.txn_id) {
-      setTransactions(prev => [msg, ...prev].slice(0, 100));
+    } else if (msg.type === 'override_update') {
+      // Update existing transaction decision from WhatsApp or dashboard override
+      setTransactions(prev => prev.map(t =>
+        t.txn_id === msg.txn_id ? { ...t, decision: msg.new_decision, overridden: true } : t
+      ));
+      if (selected?.txn_id === msg.txn_id) {
+        setSelected(prev => ({ ...prev, decision: msg.new_decision, overridden: true }));
+      }
+      fetch(`${API}/metrics`).then(r => r.json()).then(setMetrics).catch(() => { });
+    } else if (msg.txn_id && msg.decision) {
+      // Only add real transactions (must have a decision field)
+      // Prevents explanation_update or other typed messages from being added as ghost entries
+      setTransactions(prev => {
+        if (prev.some(t => t.txn_id === msg.txn_id)) return prev;
+        return [msg, ...prev].slice(0, 100);
+      });
       setSelected(msg);
       fetch(`${API}/metrics`).then(r => r.json()).then(setMetrics).catch(() => { });
     }
@@ -738,11 +834,11 @@ export default function App() {
   const selectedExplanation = selected?.txn_id ? explanations[selected.txn_id] : null;
 
   return (
-    <div className="app">
+    <div className={`app ${theme === 'dark' ? 'theme-dark' : ''}`}>
       {/* ── TOP BAR ─────────────────────────────────── */}
       <header className="top-bar">
         <div className="top-bar__brand">
-          <div className="top-bar__logo">🛡️</div>
+          <div className="top-bar__logo">Hz</div>
           <div>
             <div className="top-bar__title">144_Hz Copilot</div>
             <div className="top-bar__subtitle">UPI Fraud Detection System</div>
@@ -750,28 +846,32 @@ export default function App() {
         </div>
 
         <div className="top-bar__stats">
-          <div className="stat-pill">
-            <span className="stat-pill__icon">📊</span>
+          <div className="stat-pill stat-pill--blue">
             <span className="stat-pill__value">{liveStats.total_transactions || 0}</span>
             <span className="stat-pill__label">Transactions</span>
           </div>
-          <div className="stat-pill">
-            <span className="stat-pill__icon">🛑</span>
-            <span className="stat-pill__value text-red">{liveStats.blocked || 0}</span>
+          <div className="stat-pill stat-pill--red">
+            <span className="stat-pill__value">{liveStats.blocked || 0}</span>
             <span className="stat-pill__label">Blocked</span>
           </div>
-          <div className="stat-pill">
-            <span className="stat-pill__icon">💰</span>
-            <span className="stat-pill__value text-green">
+          <div className="stat-pill stat-pill--green">
+            <span className="stat-pill__value">
               ₹{((liveStats.amount_saved || 0) / 1000).toFixed(1)}K
             </span>
             <span className="stat-pill__label">Saved</span>
           </div>
         </div>
 
-        <div className="top-bar__status">
-          <div className={`status-dot`} style={{ background: connected ? '#10b981' : '#ef4444' }} />
-          {connected ? 'Live' : 'Reconnecting...'}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <button
+            className="theme-toggle"
+            onClick={() => setTheme(t => t === 'light' ? 'dark' : 'light')}
+            title="Toggle theme"
+          >{theme === 'light' ? '☾' : '☀'}</button>
+          <div className="top-bar__status">
+            <div className={`status-dot`} style={{ background: connected ? '#059669' : '#dc2626' }} />
+            {connected ? 'Live' : 'Reconnecting...'}
+          </div>
         </div>
       </header>
 
@@ -781,15 +881,33 @@ export default function App() {
         <div className="card feed">
           <div className="card__header">
             <span className="card__title">Live Feed</span>
-            <span className="card__badge card__badge--green">{transactions.length}</span>
+            <span className="card__badge" style={{ background: 'var(--accent)', color: '#fff' }}>{filteredTransactions.length}/{transactions.length}</span>
+          </div>
+          <div className="feed__search">
+            <input
+              className="feed__search-input"
+              type="text"
+              placeholder="Search VPA, txn ID, amount..."
+              value={feedSearch}
+              onChange={e => setFeedSearch(e.target.value)}
+            />
+            <div className="feed__filters">
+              {[['all', 'All'], ['BLOCK', 'Block'], ['ALERT', 'Alert'], ['ALLOW', 'Allow']].map(([val, label]) => (
+                <button
+                  key={val}
+                  className={`feed__filter-chip ${feedFilter === val ? 'feed__filter-chip--active' : ''}`}
+                  onClick={() => setFeedFilter(val)}
+                >{label}</button>
+              ))}
+            </div>
           </div>
           <div className="feed__list" ref={feedRef}>
-            {transactions.length === 0 && (
+            {filteredTransactions.length === 0 && (
               <p className="explanation-placeholder" style={{ padding: '20px', textAlign: 'center' }}>
-                No transactions yet. Use the demo buttons below.
+                {transactions.length === 0 ? 'No transactions yet. Use the demo buttons below.' : 'No transactions match your search.'}
               </p>
             )}
-            {transactions.map((txn, i) => {
+            {filteredTransactions.map((txn, i) => {
               const dec = (txn.decision || 'ALLOW').toLowerCase();
               const isSelected = selected?.txn_id === txn.txn_id;
               return (
@@ -800,18 +918,16 @@ export default function App() {
                 >
                   <div className={`txn-row__dot txn-row__dot--${dec}`} />
                   <div className="txn-row__info">
-                    <div className="txn-row__vpa txn-row__vpa--link"
-                      onClick={e => { e.stopPropagation(); setInvestigateVpa(txn.vpa); }}
-                      title="Click to investigate user"
-                    >{txn.vpa || 'unknown'}</div>
-                    <div className="txn-row__meta">
-                      {txn.txn_id} · {(txn.risk_score || 0).toFixed(2)}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                      <span className="txn-row__vpa txn-row__vpa--link"
+                        onClick={e => { e.stopPropagation(); setInvestigateVpa(txn.vpa); }}
+                        title="Click to investigate"
+                      >{txn.vpa || 'unknown'}</span>
+                      <span className="txn-row__amount">₹{(txn.amount || 0).toLocaleString()}</span>
                     </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="txn-row__amount">₹{(txn.amount || 0).toLocaleString()}</div>
-                    <div className="txn-row__latency">
-                      {(txn.latency?.total_sync_ms || 0).toFixed(1)}ms
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 2 }}>
+                      <span className="txn-row__meta">{txn.txn_id?.slice(0,8)} · {(txn.risk_score || 0).toFixed(2)}</span>
+                      <span className="txn-row__latency">{(txn.latency?.total_sync_ms || 0).toFixed(1)}ms</span>
                     </div>
                   </div>
                 </div>
@@ -826,7 +942,7 @@ export default function App() {
             <div className="card__header">
               <span className="card__title">Risk Analysis</span>
               {selected?.short_circuit && (
-                <span className="card__badge card__badge--red">⚡ SHORT-CIRCUIT</span>
+                <span className="card__badge card__badge--red">SHORT-CIRCUIT</span>
               )}
             </div>
             <div className="card__body" style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
@@ -960,13 +1076,13 @@ export default function App() {
 
                     <div style={{ color: 'var(--text-muted)', padding: 6, textAlign: 'right' }}>Actual: OK</div>
                     <div style={{
-                      background: 'rgba(16,185,129,0.1)', padding: 10, borderRadius: 8,
+                      background: '#ecfdf5', padding: 10, borderRadius: 8,
                       color: 'var(--accent-green)', fontWeight: 700
                     }}>
                       {modelMetrics.confusion_matrix.tn?.toLocaleString()}
                     </div>
                     <div style={{
-                      background: 'rgba(239,68,68,0.05)', padding: 10, borderRadius: 8,
+                      background: '#fef2f2', padding: 10, borderRadius: 8,
                       color: 'var(--text-muted)'
                     }}>
                       {modelMetrics.confusion_matrix.fp}
@@ -974,13 +1090,13 @@ export default function App() {
 
                     <div style={{ color: 'var(--text-muted)', padding: 6, textAlign: 'right' }}>Actual: Fraud</div>
                     <div style={{
-                      background: 'rgba(239,68,68,0.05)', padding: 10, borderRadius: 8,
+                      background: '#fef2f2', padding: 10, borderRadius: 8,
                       color: 'var(--text-muted)'
                     }}>
                       {modelMetrics.confusion_matrix.fn}
                     </div>
                     <div style={{
-                      background: 'rgba(99,102,241,0.15)', padding: 10, borderRadius: 8,
+                      background: '#eff6ff', padding: 10, borderRadius: 8,
                       color: 'var(--accent-blue)', fontWeight: 700
                     }}>
                       {modelMetrics.confusion_matrix.tp}
@@ -995,40 +1111,39 @@ export default function App() {
 
       {/* ── DEMO CONTROLS ─────────────────────────── */}
       <footer className="demo-bar">
-        <span className="demo-bar__label">Demo</span>
+        <span className="demo-bar__label">Simulation</span>
         <button
-          className={`demo-btn ${simulating ? 'demo-btn--active' : ''}`}
+          className={`demo-btn ${simulating ? 'demo-btn--sim' : 'demo-btn--sim'}`}
           onClick={() => setSimulating(s => !s)}
-          style={simulating ? { background: 'rgba(99,102,241,0.2)', borderColor: '#6366f1' } : {}}
         >
-          {simulating ? '⏸ Stop Simulation' : '▶ Auto-Simulate'}
+          {simulating ? 'Stop Simulation' : 'Auto-Simulate'}
         </button>
-        <div style={{ width: 1, height: 24, background: 'var(--border)', margin: '0 4px' }} />
+        <div style={{ width: 1, height: 24, background: '#e5e7eb', margin: '0 4px' }} />
         <button
           className={`demo-btn demo-btn--green ${loading === 'normal' ? 'demo-btn--loading' : ''}`}
           onClick={() => sendDemo('normal')}
         >
-          ✅ Normal Txn
+          Normal Txn
         </button>
         <button
           className={`demo-btn demo-btn--yellow ${loading === 'suspicious' ? 'demo-btn--loading' : ''}`}
           onClick={() => sendDemo('suspicious')}
         >
-          ⚠️ Suspicious
+          Suspicious
         </button>
         <button
           className={`demo-btn demo-btn--red ${loading === 'fraud' ? 'demo-btn--loading' : ''}`}
           onClick={() => sendDemo('fraud')}
         >
-          🛑 Blacklisted VPA
+          Blacklisted VPA
         </button>
-        <div style={{ width: 1, height: 24, background: 'var(--border)', margin: '0 4px' }} />
+        <div style={{ width: 1, height: 24, background: '#e5e7eb', margin: '0 4px' }} />
         <span className="demo-bar__label">Testing</span>
-        <button className="demo-btn demo-btn--purple" onClick={() => setShowManualModal(true)}>
-          🧪 Manual Test
+        <button className="demo-btn" onClick={() => setShowManualModal(true)}>
+          Manual Test
         </button>
-        <button className="demo-btn demo-btn--cyan" onClick={() => setShowBulkModal(true)}>
-          📁 Bulk Audit
+        <button className="demo-btn" onClick={() => setShowBulkModal(true)}>
+          Bulk Audit
         </button>
       </footer>
 
