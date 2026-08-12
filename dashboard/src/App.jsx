@@ -740,6 +740,19 @@ export default function App() {
       || String(txn.amount || '').includes(q);
   });
 
+  // Auto-select first visible transaction when filter/search changes
+  useEffect(() => {
+    if (filteredTransactions.length > 0) {
+      // Only update if the currently selected transaction is not in the filtered list
+      const selectedStillVisible = selected && filteredTransactions.some(t => t.txn_id === selected.txn_id);
+      if (!selectedStillVisible) {
+        setSelected(filteredTransactions[0]);
+      }
+    } else {
+      setSelected(null);
+    }
+  }, [feedFilter, feedSearch]);
+
   // Handle result from manual test modal — push into live feed
   const handleManualResult = useCallback((merged) => {
     setTransactions(prev => [merged, ...prev].slice(0, 100));
