@@ -14,4 +14,3 @@ matplotlib
 seaborn
 python-dotenv
 python-multipart
-~
